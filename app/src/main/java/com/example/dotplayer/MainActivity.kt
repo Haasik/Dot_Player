@@ -2,6 +2,7 @@ package com.example.dotplayer
 
 import android.Manifest
 import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.graphics.BitmapFactory
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.ui.layout.ContentScale
@@ -76,9 +77,9 @@ val Red = Color(0xFFD71921)
 data class Track(val id: Long, val title: String, val artist: String, val durationMs: Long, val uri: Uri, val folder: String,
                  val album: String, val no: Int, val added: Long)
 
-fun Track.item(): MediaItem = MediaItem.Builder()
+fun Track.item(art: Uri? = null): MediaItem = MediaItem.Builder()
     .setMediaId(id.toString()).setUri(uri)
-    .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist)
+    .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setArtworkUri(art)
         .setExtras(Bundle().apply { putString("folder", folder) }).build())
     .build()
 
@@ -216,18 +217,18 @@ class Vm(app: Application) : AndroidViewModel(app) {
 
     fun play(list: List<Track>, index: Int) {
         val c = controller ?: return
-        c.setMediaItems(list.map { it.item() }, index, 0L)
+        c.setMediaItems(list.mapIndexed { n, t -> t.item(artFor(t, n == index)) }, index, 0L)
         c.prepare(); c.play()
     }
 
     fun playNext(t: Track) {
         val c = controller ?: return
-        if (c.mediaItemCount == 0) play(listOf(t), 0) else c.addMediaItem(c.currentMediaItemIndex + 1, t.item())
+        if (c.mediaItemCount == 0) play(listOf(t), 0) else c.addMediaItem(c.currentMediaItemIndex + 1, t.item(artFor(t, false)))
     }
 
     fun addToQueue(t: Track) {
         val c = controller ?: return
-        if (c.mediaItemCount == 0) play(listOf(t), 0) else c.addMediaItem(t.item())
+        if (c.mediaItemCount == 0) play(listOf(t), 0) else c.addMediaItem(t.item(artFor(t, false)))
     }
 
     fun removeFromQueue(t: Track) {
@@ -261,7 +262,7 @@ class Vm(app: Application) : AndroidViewModel(app) {
     fun resume(folder: String): Boolean {
         val c = controller ?: return false
         val (l, i, pos) = queueAt(folder) ?: return false
-        c.setMediaItems(l.map { it.item() }, i, pos)
+        c.setMediaItems(l.mapIndexed { n, t -> t.item(artFor(t, n == i)) }, i, pos)
         c.prepare(); c.play()
         return true
     }
@@ -272,7 +273,7 @@ class Vm(app: Application) : AndroidViewModel(app) {
         if (c.mediaItemCount > 0 || !loaded) return
         val f = settings.getString("lastFolder", null) ?: return
         val (l, i, pos) = queueAt(f) ?: return
-        c.setMediaItems(l.map { it.item() }, i, pos)
+        c.setMediaItems(l.mapIndexed { n, t -> t.item(artFor(t, n == i)) }, i, pos)
         c.prepare()
     }
 
@@ -280,12 +281,12 @@ class Vm(app: Application) : AndroidViewModel(app) {
 
     fun playNextAll(l: List<Track>) {
         val c = controller ?: return
-        if (c.mediaItemCount == 0) play(l, 0) else c.addMediaItems(c.currentMediaItemIndex + 1, l.map { it.item() })
+        if (c.mediaItemCount == 0) play(l, 0) else c.addMediaItems(c.currentMediaItemIndex + 1, l.map { it.item(artFor(it, false)) })
     }
 
     fun addAll(l: List<Track>) {
         val c = controller ?: return
-        if (c.mediaItemCount == 0) play(l, 0) else c.addMediaItems(l.map { it.item() })
+        if (c.mediaItemCount == 0) play(l, 0) else c.addMediaItems(l.map { it.item(artFor(it, false)) })
     }
 
     /** Changes the folder name shown in the app only; an empty name restores the original. */
@@ -326,6 +327,31 @@ class Vm(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearCover(folder: String) { coverFile(folder).delete(); coverVersion++ }
+
+    private fun saveScaled(bmp: Bitmap, file: File) {
+        val k = 480f / maxOf(bmp.width, bmp.height)
+        val out = if (k < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * k).toInt(), (bmp.height * k).toInt(), true) else bmp
+        FileOutputStream(file).use { out.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+    }
+
+    /** Picture for the notification and lock screen: your own folder cover, otherwise the one inside the song file. */
+    private fun artFor(t: Track, extract: Boolean): Uri? {
+        val custom = coverFile(t.folder)
+        if (custom.exists()) return Uri.fromFile(custom)
+        val auto = File(custom.parentFile, "auto_" + custom.name)
+        val none = File(auto.path + ".none")   // marks songs that have no picture, so we do not look again
+        if (extract && !auto.exists() && !none.exists()) {
+            try {
+                val r = MediaMetadataRetriever()
+                r.setDataSource(getApplication<Application>(), t.uri)
+                val bytes = r.embeddedPicture
+                r.release()
+                val bmp = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                if (bmp != null) saveScaled(bmp, auto) else none.createNewFile()
+            } catch (e: Exception) {}
+        }
+        return if (auto.exists()) Uri.fromFile(auto) else null
+    }
 
     override fun onCleared() { future?.let { MediaController.releaseFuture(it) } }
 }
